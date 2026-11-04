@@ -35,7 +35,8 @@ target_include_directories(infcore PUBLIC src/core)
 target_link_libraries(infcore PUBLIC ole32 user32 setupapi cabinet)
 
 # Тесты ядра
-add_executable(inf_editor_tests tests/tst_inf_core.cpp)
+add_executable(inf_editor_tests tests/tst_inf_core.cpp src/snapin/inffiledoc.cpp)
+target_include_directories(inf_editor_tests PRIVATE src/snapin)
 target_link_libraries(inf_editor_tests PRIVATE infcore shell32)
 enable_testing()
 add_test(NAME inf_editor_tests COMMAND inf_editor_tests)

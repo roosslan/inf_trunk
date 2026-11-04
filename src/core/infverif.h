@@ -26,7 +26,7 @@ struct InfVerifResult {
     unsigned long exitCode = 0;
     wstring commandLine;
     wstring output;
-    wstring error;               // причина, по которой процесс не запустился
+    wstring error;               // ошибка запуска, тайм-аут или ненулевой код завершения
     std::vector<Diagnostic> diagnostics;
 };
 

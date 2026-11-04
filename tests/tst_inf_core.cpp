@@ -11,6 +11,7 @@
 #include "infknowledge.h"
 #include "inflexer.h"
 #include "infverif.h"
+#include "inffiledoc.h"
 
 #include <windows.h>
 #include <shellapi.h>
@@ -592,6 +593,64 @@ TEST(generator)
     }
 }
 
+TEST(saveWithoutDataLoss)
+{
+    wchar_t tmp[MAX_PATH];
+    GetTempPathW(MAX_PATH, tmp);
+    const wstring path = wstring(tmp) + L"inf_save_" + newGuid() + L".inf";
+    const wstring sidecar = path + L".~tmp";
+    CHECK(writeBytes(path, "original"));
+    CHECK(writeBytes(sidecar, "unrelated"));
+    wstring error;
+    FileFormat f;
+    const wstring text = L"[Strings]\nName=\"\U0001F680\"\n";
+    Bytes bytes;
+    if (GetACP() != CP_UTF8) {
+        CHECK(!writeFile(path, text, f, &error));
+        CHECK(!error.empty());
+        CHECK(readBytes(path, bytes) && bytes == "original");
+    }
+    f.encoding = Encoding::Utf8;
+    CHECK(writeFile(path, text, f, &error));
+    DecodedFile decoded;
+    CHECK(readFile(path, decoded, &error) && decoded.text == text);
+    CHECK(readBytes(sidecar, bytes) && bytes == "unrelated");
+    DeleteFileW(path.c_str());
+    DeleteFileW(sidecar.c_str());
+}
+
+TEST(documentInvalidatesVerification)
+{
+    InfFileDoc doc(1);
+    doc.setNew(kSample, L"sample.inf");
+    InfVerifResult verified;
+    verified.started = verified.valid = true;
+    verified.output = L"INF is valid";
+    auto checkCleared = [&] {
+        CHECK(!doc.verifRan());
+        CHECK(!doc.verifValid());
+        CHECK(doc.verifOutput().empty());
+    };
+    doc.setVerifResult(verified);
+    doc.setText(doc.text() + L"; change\n");
+    checkCleared();
+    doc.setVerifResult(verified);
+    CHECK(doc.undo());
+    checkCleared();
+    doc.setVerifResult(verified);
+    CHECK(doc.redo());
+    checkCleared();
+    doc.setVerifResult(verified);
+    FileFormat f = doc.format();
+    f.encoding = Encoding::Utf8;
+    doc.setFormat(f);
+    checkCleared();
+    doc.setVerifResult(verified);
+    doc.setNew(kSample, L"new.inf");
+    checkCleared();
+    CHECK(!doc.canUndo() && !doc.canRedo());
+}
+
 // ---------------------------------------------------------------- InfVerif
 
 TEST(infVerifParse)
@@ -610,6 +669,27 @@ TEST(infVerifParse)
     CHECK_EQ(d[0].line, 0);
     CHECK(d[1].severity == Severity::Warning);
     CHECK_EQ(d[1].line, 16);
+}
+
+TEST(infVerifFailureHandling)
+{
+    bool valid = true;
+    parseInfVerifOutput(L"", &valid);
+    CHECK(!valid);
+    parseInfVerifOutput(L"ERROR(1234): bad INF\n", &valid);
+    CHECK(!valid);
+    wchar_t exe[32768];
+    CHECK(GetModuleFileNameW(nullptr, exe, DWORD(std::size(exe))) > 0);
+    for (const wchar_t *mode : {L"--fake-fail", L"--fake-empty", L"--fake-error"}) {
+        const auto r = runInfVerif(exe, mode, L"sample.inf", 5000);
+        CHECK(r.started && !r.valid);
+        if (wstring(mode) == L"--fake-fail")
+            CHECK(r.exitCode == 7 && !r.error.empty());
+    }
+    const ULONGLONG start = GetTickCount64();
+    const auto r = runInfVerif(exe, L"--fake-noise", L"sample.inf", 150);
+    CHECK(r.started && !r.valid && !r.error.empty());
+    CHECK(GetTickCount64() - start < 5000);
 }
 
 // Сгенерированный INF проходит InfVerif /w (если WDK установлен)
@@ -829,8 +909,30 @@ TEST(systemDevicesAndPackages)
 
 } // namespace
 
-int main()
+int main(int argc, char **argv)
 {
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        if (arg == "--fake-fail") {
+            std::printf("Unexpected tool failure\n");
+            return 7;
+        }
+        if (arg == "--fake-empty")
+            return 0;
+        if (arg == "--fake-error") {
+            std::printf("ERROR(1234): bad INF\n");
+            return 0;
+        }
+        if (arg == "--fake-noise") {
+            const ULONGLONG end = GetTickCount64() + 10000;
+            const std::string chunk(4096, 'x');
+            while (GetTickCount64() < end) {
+                std::fwrite(chunk.data(), 1, chunk.size(), stdout);
+                std::fflush(stdout);
+            }
+            return 0;
+        }
+    }
     SetConsoleOutputCP(CP_UTF8);
     CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
     for (const TestCase &t : tests()) {

@@ -152,6 +152,11 @@ InfVerifResult runInfVerif(const wstring &tool, const wstring &modeKey, const ws
     DWORD read = 0;
     const ULONGLONG deadline = GetTickCount64() + timeoutMs;
     while (true) {
+        if (GetTickCount64() >= deadline) {
+            TerminateProcess(pi.hProcess, 1);
+            r.error = L"InfVerif не завершился за отведённое время";
+            break;
+        }
         DWORD avail = 0;
         if (!PeekNamedPipe(readPipe, nullptr, 0, nullptr, &avail, nullptr))
             break;
@@ -168,11 +173,6 @@ InfVerifResult runInfVerif(const wstring &tool, const wstring &modeKey, const ws
                 bytes.append(buf, read);
             break;
         }
-        if (GetTickCount64() > deadline) {
-            TerminateProcess(pi.hProcess, 1);
-            r.error = L"InfVerif не завершился за отведённое время";
-            break;
-        }
     }
     WaitForSingleObject(pi.hProcess, 5000);
     GetExitCodeProcess(pi.hProcess, &r.exitCode);
@@ -187,6 +187,9 @@ InfVerifResult runInfVerif(const wstring &tool, const wstring &modeKey, const ws
         MultiByteToWideChar(CP_OEMCP, 0, bytes.data(), int(bytes.size()), r.output.data(), n);
     }
     r.diagnostics = parseInfVerifOutput(r.output, &r.valid);
+    r.valid = r.valid && r.error.empty() && r.exitCode == 0;
+    if (r.error.empty() && r.exitCode != 0)
+        r.error = L"InfVerif завершился с кодом " + std::to_wstring(r.exitCode);
     return r;
 }
 
@@ -199,7 +202,7 @@ std::vector<Diagnostic> parseInfVerifOutput(const wstring &output, bool *valid)
     std::vector<Diagnostic> out;
     if (valid) {
         const wstring u = lower(output);
-        *valid = u.find(L"not valid") == wstring::npos;
+        *valid = !trim(output).empty() && u.find(L"not valid") == wstring::npos;
     }
     for (wstring line : split(output, L'\n')) {
         if (!line.empty() && line.back() == L'\r')
@@ -222,6 +225,8 @@ std::vector<Diagnostic> parseInfVerifOutput(const wstring &output, bool *valid)
             out.push_back(d);
         }
     }
+    if (valid && std::any_of(out.begin(), out.end(), [](const Diagnostic &d) { return d.severity == Severity::Error; }))
+        *valid = false;
     return out;
 }
 

@@ -6,6 +6,8 @@
 #include "inffile.h"
 #include "infverif.h"
 
+#include <windows.h>
+
 #include <functional>
 #include <memory>
 #include <string>
@@ -63,6 +65,7 @@ public:
 
 private:
     void reanalyze();
+    void clearVerifResult();
     void rememberDiskTime();
 
     int m_id;

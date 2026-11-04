@@ -1244,6 +1244,12 @@ void CComponentData::cmdInfVerif(InfFileDoc *f)
         return;
     }
     selectNode(ensureNode(f, NodeType::Problems, L""));
+    if (!r.error.empty()) {
+        message(L"Проверка InfVerif не завершилась успешно: " + r.error, MB_OK | MB_ICONWARNING);
+        if (m_console)
+            m_console->SetStatusText(const_cast<LPOLESTR>(L"InfVerif: корректность INF не подтверждена"));
+        return;
+    }
     int errors = 0;
     for (const inf::Diagnostic &d : r.diagnostics)
         if (d.severity == inf::Severity::Error)

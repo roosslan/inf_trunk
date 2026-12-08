@@ -19,13 +19,17 @@
 
 #include <algorithm>
 #include <format>
+#include <map>
 #include <set>
+#include <stdexcept>
 
 using inf::Analysis;
 using inf::StringList;
 using std::wstring;
 
 namespace {
+
+thread_local std::map<UINT_PTR, CComponentData *> verifTimers;
 
 enum CommandId : long {
     CmdOpen = 1,
@@ -156,6 +160,7 @@ CComponentData::CComponentData()
 
 CComponentData::~CComponentData()
 {
+    stopInfVerif();
     if (m_namespace)
         m_namespace->Release();
     if (m_console)
@@ -271,6 +276,7 @@ STDMETHODIMP CComponentData::Destroy()
 {
     trace(L"CD::Destroy");
     MANAGE_STATE();
+    stopInfVerif();
     if (m_menuHook) {
         removeMenuHook();
         m_menuHook = false;
@@ -603,8 +609,16 @@ bool CComponentData::saveFile(InfFileDoc *f, bool forceAs)
             return false;
         path = dlg.GetPathName().GetString();
     }
+    if (inf::iequals(path, f->path()) && f->changedOnDisk()) {
+        const int choice = message(L"Файл на диске изменился или был удалён. Перезаписать его?\n"
+                                   L"Выберите «Нет», чтобы сохранить свою версию под другим именем.",
+                                   forceAs ? MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2
+                                           : MB_YESNOCANCEL | MB_ICONWARNING | MB_DEFBUTTON2);
+        if (choice != IDYES)
+            return choice == IDNO && !forceAs && saveFile(f, true);
+    }
     wstring error;
-    const bool ok = path == f->path() ? f->save(error) : f->saveAs(path, error);
+    const bool ok = inf::iequals(path, f->path()) ? f->save(error) : f->saveAs(path, error);
     if (!ok) {
         message(std::format(L"Не удалось сохранить {}:\n{}", path, error), MB_OK | MB_ICONERROR);
         return false;
@@ -638,7 +652,7 @@ bool CComponentData::closeFile(InfFileDoc *f, bool ask)
 
 bool CComponentData::maybeReload(InfFileDoc *f)
 {
-    if (!f->changedOnDisk())
+    if (!f->changedOnDisk(true))
         return false;
     m_checkingDisk = true;
     const wstring text = f->isModified()
@@ -1212,6 +1226,10 @@ void CComponentData::cmdInfVerif(InfFileDoc *f)
 {
     if (!f)
         return;
+    if (m_verifTask.valid()) {
+        message(L"Проверка InfVerif уже выполняется.", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
     const wstring tool = m_settings.resolvedInfVerif();
     if (tool.empty() || GetFileAttributesW(tool.c_str()) == INVALID_FILE_ATTRIBUTES) {
         message(L"InfVerif.exe не найден. Он входит в Windows Driver Kit (WDK).\n"
@@ -1221,22 +1239,99 @@ void CComponentData::cmdInfVerif(InfFileDoc *f)
     }
     // проверяется текущий текст, включая несохранённые изменения, через временную копию
     wchar_t tmp[MAX_PATH];
-    GetTempPathW(MAX_PATH, tmp);
-    const wstring dir = wstring(tmp) + L"inf_editor_" + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(f->id());
-    CreateDirectoryW(dir.c_str(), nullptr);
+    const DWORD length = GetTempPathW(MAX_PATH, tmp);
+    if (!length || length >= MAX_PATH) {
+        message(L"Не удалось определить временную папку.", MB_OK | MB_ICONERROR);
+        return;
+    }
+    const wstring dir = wstring(tmp) + L"inf_editor_" + inf::newGuid();
+    if (!CreateDirectoryW(dir.c_str(), nullptr)) {
+        message(inf::lastErrorText(GetLastError()), MB_OK | MB_ICONERROR);
+        return;
+    }
     wstring name = f->fileName();
     if (!inf::iendsWith(name, L".inf"))
         name += L".inf";
     const wstring path = dir + L"\\" + name;
     wstring error;
     if (!inf::writeFile(path, f->text(), f->format(), &error)) {
+        RemoveDirectoryW(dir.c_str());
         message(L"Не удалось создать временный файл: " + error, MB_OK | MB_ICONERROR);
         return;
     }
-    CWaitCursor wait;
-    const inf::InfVerifResult r = inf::runInfVerif(tool, m_settings.infVerifMode, path);
-    DeleteFileW(path.c_str());
-    RemoveDirectoryW(dir.c_str());
+
+    m_verifFile = f->id();
+    m_verifRevision = f->verifRevision();
+    try {
+        m_verifTimer = SetTimer(nullptr, 0, 100, verifTimerProc);
+        if (!m_verifTimer)
+            throw std::runtime_error("SetTimer");
+        verifTimers.emplace(m_verifTimer, this);
+        m_verifStop = std::stop_source();
+        m_verifTask = std::async(std::launch::async, [tool, mode = m_settings.infVerifMode, path, dir,
+                                                     stop = m_verifStop.get_token()] {
+            try {
+                auto result = inf::runInfVerif(tool, mode, path, 60000, stop);
+                DeleteFileW(path.c_str());
+                RemoveDirectoryW(dir.c_str());
+                return result;
+            } catch (...) {
+                DeleteFileW(path.c_str());
+                RemoveDirectoryW(dir.c_str());
+                throw;
+            }
+        });
+    } catch (...) {
+        stopInfVerif();
+        DeleteFileW(path.c_str());
+        RemoveDirectoryW(dir.c_str());
+        message(L"Не удалось запустить фоновую проверку InfVerif.", MB_OK | MB_ICONERROR);
+        return;
+    }
+    if (m_console)
+        m_console->SetStatusText(const_cast<LPOLESTR>(L"Выполняется проверка InfVerif…"));
+}
+
+void CALLBACK CComponentData::verifTimerProc(HWND, UINT, UINT_PTR timer, DWORD)
+{
+    MANAGE_STATE();
+    const auto owner = verifTimers.find(timer);
+    if (owner != verifTimers.end())
+        owner->second->finishInfVerif();
+}
+
+void CComponentData::stopInfVerif()
+{
+    if (m_verifTimer) {
+        KillTimer(nullptr, m_verifTimer);
+        verifTimers.erase(m_verifTimer);
+        m_verifTimer = 0;
+    }
+    if (m_verifTask.valid()) {
+        m_verifStop.request_stop();
+        m_verifTask.wait();
+        m_verifTask = {};
+    }
+}
+
+void CComponentData::finishInfVerif()
+{
+    if (!m_verifTask.valid() || m_verifTask.wait_for(std::chrono::seconds(0)) != std::future_status::ready)
+        return;
+    inf::InfVerifResult r;
+    try {
+        r = m_verifTask.get();
+    } catch (...) {
+        r.error = L"Сбой фоновой проверки";
+    }
+    stopInfVerif();
+
+    InfFileDoc *f = fileById(m_verifFile);
+    if (!f || f->verifRevision() != m_verifRevision) {
+        if (m_console)
+            m_console->SetStatusText(const_cast<LPOLESTR>(L"Результат InfVerif устарел"));
+        return;
+    }
     f->setVerifResult(r);
     fileChanged(f);
     if (!r.started) {
@@ -1244,6 +1339,12 @@ void CComponentData::cmdInfVerif(InfFileDoc *f)
         return;
     }
     selectNode(ensureNode(f, NodeType::Problems, L""));
+    if (!r.error.empty()) {
+        message(L"Проверка InfVerif не завершилась успешно: " + r.error, MB_OK | MB_ICONWARNING);
+        if (m_console)
+            m_console->SetStatusText(const_cast<LPOLESTR>(L"InfVerif: корректность INF не подтверждена"));
+        return;
+    }
     int errors = 0;
     for (const inf::Diagnostic &d : r.diagnostics)
         if (d.severity == inf::Severity::Error)

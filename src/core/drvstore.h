@@ -71,6 +71,7 @@ struct ExportFile {
 
 struct ExportPlan {
     wstring infName;            // имя INF в архиве
+    Bytes originalInf;
     wstring infText;            // текст INF для архива
     FileFormat infFormat;
     bool infChanged = false;    // пути в INF исправлены

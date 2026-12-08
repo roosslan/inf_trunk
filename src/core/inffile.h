@@ -36,6 +36,7 @@ struct DecodedFile {
 };
 
 DecodedFile decode(const Bytes &bytes);
+// Бросает std::runtime_error, если кодировка не может представить текст без потерь.
 Bytes encode(const wstring &text, const FileFormat &format);
 
 wstring encodingName(Encoding e);

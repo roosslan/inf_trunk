@@ -110,7 +110,8 @@ StringList infVerifArguments(const wstring &modeKey, const wstring &file)
     return args;
 }
 
-InfVerifResult runInfVerif(const wstring &tool, const wstring &modeKey, const wstring &file, unsigned long timeoutMs)
+InfVerifResult runInfVerif(const wstring &tool, const wstring &modeKey, const wstring &file, unsigned long timeoutMs,
+                            std::stop_token stop)
 {
     InfVerifResult r;
     wstring cmd = quoteArg(tool);
@@ -151,26 +152,28 @@ InfVerifResult runInfVerif(const wstring &tool, const wstring &modeKey, const ws
     char buf[4096];
     DWORD read = 0;
     const ULONGLONG deadline = GetTickCount64() + timeoutMs;
+    bool pipeOpen = true;
     while (true) {
-        DWORD avail = 0;
-        if (!PeekNamedPipe(readPipe, nullptr, 0, nullptr, &avail, nullptr))
+        if (stop.stop_requested() || GetTickCount64() >= deadline) {
+            TerminateProcess(pi.hProcess, 1);
+            r.error = stop.stop_requested() ? L"Проверка InfVerif отменена"
+                                            : L"InfVerif не завершился за отведённое время";
             break;
-        if (avail > 0) {
-            if (!ReadFile(readPipe, buf, sizeof(buf), &read, nullptr) || read == 0)
-                break;
-            bytes.append(buf, read);
+        }
+        DWORD avail = 0;
+        if (pipeOpen)
+            pipeOpen = PeekNamedPipe(readPipe, nullptr, 0, nullptr, &avail, nullptr) != FALSE;
+        if (pipeOpen && avail > 0) {
+            pipeOpen = ReadFile(readPipe, buf, sizeof(buf), &read, nullptr) && read > 0;
+            if (pipeOpen)
+                bytes.append(buf, read);
             continue;
         }
         if (WaitForSingleObject(pi.hProcess, 20) == WAIT_OBJECT_0) {
             // дочитать остаток
-            while (PeekNamedPipe(readPipe, nullptr, 0, nullptr, &avail, nullptr) && avail > 0
+            while (!stop.stop_requested() && GetTickCount64() < deadline && PeekNamedPipe(readPipe, nullptr, 0, nullptr, &avail, nullptr) && avail > 0
                    && ReadFile(readPipe, buf, sizeof(buf), &read, nullptr) && read > 0)
                 bytes.append(buf, read);
-            break;
-        }
-        if (GetTickCount64() > deadline) {
-            TerminateProcess(pi.hProcess, 1);
-            r.error = L"InfVerif не завершился за отведённое время";
             break;
         }
     }
@@ -187,6 +190,9 @@ InfVerifResult runInfVerif(const wstring &tool, const wstring &modeKey, const ws
         MultiByteToWideChar(CP_OEMCP, 0, bytes.data(), int(bytes.size()), r.output.data(), n);
     }
     r.diagnostics = parseInfVerifOutput(r.output, &r.valid);
+    r.valid = r.valid && r.error.empty() && r.exitCode == 0;
+    if (r.error.empty() && r.exitCode != 0)
+        r.error = L"InfVerif завершился с кодом " + std::to_wstring(r.exitCode);
     return r;
 }
 
@@ -199,7 +205,7 @@ std::vector<Diagnostic> parseInfVerifOutput(const wstring &output, bool *valid)
     std::vector<Diagnostic> out;
     if (valid) {
         const wstring u = lower(output);
-        *valid = u.find(L"not valid") == wstring::npos;
+        *valid = !trim(output).empty() && u.find(L"not valid") == wstring::npos;
     }
     for (wstring line : split(output, L'\n')) {
         if (!line.empty() && line.back() == L'\r')
@@ -222,6 +228,8 @@ std::vector<Diagnostic> parseInfVerifOutput(const wstring &output, bool *valid)
             out.push_back(d);
         }
     }
+    if (valid && std::any_of(out.begin(), out.end(), [](const Diagnostic &d) { return d.severity == Severity::Error; }))
+        *valid = false;
     return out;
 }
 

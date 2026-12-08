@@ -1,6 +1,4 @@
-﻿#include "stdafx.h"
-
-#include "inffiledoc.h"
+﻿#include "inffiledoc.h"
 
 #include "infverif.h"
 
@@ -33,9 +31,7 @@ bool InfFileDoc::load(const std::wstring &path, std::wstring &error)
     m_modified = false;
     m_undo.clear();
     m_redo.clear();
-    m_verifRan = false;
-    m_verifDiagnostics.clear();
-    m_verifOutput.clear();
+    clearVerifResult();
     rememberDiskTime();
     reanalyze();
     return true;
@@ -47,6 +43,10 @@ void InfFileDoc::setNew(const std::wstring &text, const std::wstring &suggestedN
     m_suggestedName = suggestedName;
     m_text = text;
     m_format = inf::FileFormat();
+    m_lossy = false;
+    m_undo.clear();
+    m_redo.clear();
+    clearVerifResult();
     m_modified = !text.empty();
     reanalyze();
 }
@@ -99,7 +99,7 @@ void InfFileDoc::setText(const std::wstring &text)
     m_text = text;
     m_modified = true;
     // результаты InfVerif относятся к прежнему тексту
-    m_verifDiagnostics.clear();
+    clearVerifResult();
     reanalyze();
 }
 
@@ -115,6 +115,7 @@ bool InfFileDoc::apply(const Transform &t, std::wstring &error)
 void InfFileDoc::setFormat(const inf::FileFormat &f)
 {
     m_format = f;
+    clearVerifResult();
     m_modified = true;
 }
 
@@ -126,7 +127,7 @@ bool InfFileDoc::undo()
     m_text = m_undo.back();
     m_undo.pop_back();
     m_modified = true;
-    m_verifDiagnostics.clear();
+    clearVerifResult();
     reanalyze();
     return true;
 }
@@ -139,25 +140,40 @@ bool InfFileDoc::redo()
     m_text = m_redo.back();
     m_redo.pop_back();
     m_modified = true;
-    m_verifDiagnostics.clear();
+    clearVerifResult();
     reanalyze();
     return true;
 }
 
-bool InfFileDoc::changedOnDisk() const
+bool InfFileDoc::changedOnDisk(bool ignoreAcknowledged) const
 {
     if (m_path.empty())
         return false;
     FILETIME t{};
-    if (!fileTime(m_path, t))
-        return false;
-    return CompareFileTime(&t, &m_diskTime) != 0;
+    fileTime(m_path, t);
+    return CompareFileTime(&t, ignoreAcknowledged ? &m_acknowledgedDiskTime : &m_diskTime) != 0;
+}
+
+void InfFileDoc::acknowledgeDiskChange()
+{
+    m_acknowledgedDiskTime = {};
+    fileTime(m_path, m_acknowledgedDiskTime);
 }
 
 void InfFileDoc::rememberDiskTime()
 {
     m_diskTime = FILETIME{};
     fileTime(m_path, m_diskTime);
+    m_acknowledgedDiskTime = m_diskTime;
+}
+
+void InfFileDoc::clearVerifResult()
+{
+    ++m_verifRevision;
+    m_verifRan = false;
+    m_verifValid = false;
+    m_verifOutput.clear();
+    m_verifDiagnostics.clear();
 }
 
 void InfFileDoc::reanalyze()

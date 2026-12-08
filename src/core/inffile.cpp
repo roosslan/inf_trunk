@@ -1,6 +1,7 @@
 ﻿#include "inffile.h"
 
 #include <windows.h>
+#include <stdexcept>
 
 namespace inf {
 
@@ -62,9 +63,16 @@ Bytes encodeCodePage(const wstring &t, UINT cp)
 {
     if (t.empty())
         return {};
-    const int n = WideCharToMultiByte(cp, 0, t.data(), int(t.size()), nullptr, 0, nullptr, nullptr);
+    const bool unicode = cp == CP_UTF8 || (cp == CP_ACP && GetACP() == CP_UTF8);
+    const DWORD flags = unicode ? WC_ERR_INVALID_CHARS : WC_NO_BEST_FIT_CHARS;
+    BOOL usedDefault = FALSE;
+    BOOL *used = unicode ? nullptr : &usedDefault;
+    const int n = WideCharToMultiByte(cp, flags, t.data(), int(t.size()), nullptr, 0, nullptr, used);
+    if (n <= 0 || usedDefault)
+        throw std::runtime_error("Text cannot be represented in the selected encoding");
     Bytes out(size_t(n), '\0');
-    WideCharToMultiByte(cp, 0, t.data(), int(t.size()), out.data(), n, nullptr, nullptr);
+    if (!WideCharToMultiByte(cp, flags, t.data(), int(t.size()), out.data(), n, nullptr, used) || usedDefault)
+        throw std::runtime_error("Text cannot be represented in the selected encoding");
     return out;
 }
 
@@ -257,15 +265,17 @@ bool readBytes(const wstring &path, Bytes &out, wstring *error)
 bool writeBytes(const wstring &path, const Bytes &bytes, wstring *error)
 {
     // запись во временный файл рядом и атомарная замена
-    const wstring tmp = path + L".~tmp";
-    HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    const wstring tmp = path + L"." + newGuid() + L".~tmp";
+    HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
         if (error)
             *error = lastErrorText(GetLastError());
         return false;
     }
     DWORD written = 0;
-    const BOOL ok = bytes.empty() || WriteFile(h, bytes.data(), DWORD(bytes.size()), &written, nullptr);
+    BOOL ok = bytes.empty() || WriteFile(h, bytes.data(), DWORD(bytes.size()), &written, nullptr);
+    if (ok && written == bytes.size())
+        ok = FlushFileBuffers(h);
     const DWORD err = GetLastError();
     CloseHandle(h);
     if (!ok || written != bytes.size()) {
@@ -295,7 +305,13 @@ bool readFile(const wstring &path, DecodedFile &out, wstring *error)
 
 bool writeFile(const wstring &path, const wstring &text, const FileFormat &format, wstring *error)
 {
-    return writeBytes(path, encode(text, format), error);
+    try {
+        return writeBytes(path, encode(text, format), error);
+    } catch (const std::runtime_error &) {
+        if (error)
+            *error = L"Текст нельзя сохранить в выбранной кодировке без потери символов. Выберите UTF-8 или UTF-16.";
+        return false;
+    }
 }
 
 } // namespace inf

@@ -6,6 +6,8 @@
 #include "inffile.h"
 #include "infverif.h"
 
+#include <windows.h>
+
 #include <functional>
 #include <memory>
 #include <string>
@@ -48,8 +50,9 @@ public:
     bool redo();
 
     // Изменён ли файл на диске после загрузки или сохранения
-    bool changedOnDisk() const;
-    void acknowledgeDiskChange() { rememberDiskTime(); }
+    bool changedOnDisk(bool ignoreAcknowledged = false) const;
+    void acknowledgeDiskChange();
+    unsigned long long verifRevision() const { return m_verifRevision; }
 
     // InfVerif
     void setVerifResult(const inf::InfVerifResult &r);
@@ -63,6 +66,7 @@ public:
 
 private:
     void reanalyze();
+    void clearVerifResult();
     void rememberDiskTime();
 
     int m_id;
@@ -76,6 +80,8 @@ private:
     std::vector<std::wstring> m_undo;
     std::vector<std::wstring> m_redo;
     FILETIME m_diskTime{};
+    FILETIME m_acknowledgedDiskTime{};
+    unsigned long long m_verifRevision = 0;
 
     bool m_verifRan = false;
     bool m_verifValid = false;

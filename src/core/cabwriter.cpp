@@ -194,7 +194,9 @@ bool writeCab(const wstring &cabPath, const std::vector<CabEntry> &entries, wstr
     };
     const size_t slash = cabPath.find_last_of(L"\\/");
     const std::string dir = toUtf8(slash == wstring::npos ? L".\\" : cabPath.substr(0, slash + 1));
-    const std::string name = toUtf8(slash == wstring::npos ? cabPath : cabPath.substr(slash + 1));
+    const wstring tempName = L"inf-" + newGuid() + L".cab";
+    const wstring tempPath = (slash == wstring::npos ? L".\\" : cabPath.substr(0, slash + 1)) + tempName;
+    const std::string name = toUtf8(tempName);
 
     CCAB ccab{};
     ccab.cb = 0x7FFFFFFF;
@@ -207,13 +209,14 @@ bool writeCab(const wstring &cabPath, const std::vector<CabEntry> &entries, wstr
     memcpy(ccab.szCabPath, dir.c_str(), dir.size() + 1);
     memcpy(ccab.szCab, name.c_str(), name.size() + 1);
 
-    DeleteFileW(cabPath.c_str());
     ERF erf{};
     CabContext ctx;
     HFCI fci = FCICreate(&erf, cabFilePlaced, cabAlloc, cabFree, cabOpen, cabRead, cabWrite, cabClose, cabSeek, cabDelete,
                          cabTempFile, &ccab, &ctx);
-    if (!fci)
+    if (!fci) {
+        DeleteFileW(tempPath.c_str());
         return fail(L"Не удалось начать создание архива: " + fciError(erf));
+    }
 
     for (const CabEntry &e : entries) {
         std::string src = toUtf8(e.source);
@@ -224,17 +227,22 @@ bool writeCab(const wstring &cabPath, const std::vector<CabEntry> &entries, wstr
                         TCOMPfromLZXWindow(21))) {
             const wstring msg = fciError(erf) + L": " + e.source;
             FCIDestroy(fci);
-            DeleteFileW(cabPath.c_str());
+            DeleteFileW(tempPath.c_str());
             return fail(msg);
         }
     }
     if (!FCIFlushCabinet(fci, FALSE, cabNextCabinet, cabStatus)) {
         const wstring msg = fciError(erf);
         FCIDestroy(fci);
-        DeleteFileW(cabPath.c_str());
+        DeleteFileW(tempPath.c_str());
         return fail(L"Не удалось записать архив: " + msg);
     }
     FCIDestroy(fci);
+    if (!MoveFileExW(tempPath.c_str(), cabPath.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        const DWORD errorCode = GetLastError();
+        DeleteFileW(tempPath.c_str());
+        return fail(L"Не удалось заменить архив: " + lastErrorText(errorCode));
+    }
     return true;
 }
 

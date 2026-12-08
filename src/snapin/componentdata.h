@@ -3,10 +3,12 @@
 #pragma once
 
 #include "inffiledoc.h"
+#include "infverif.h"
 #include "nodes.h"
 #include "snapinapp.h"
 
 #include <functional>
+#include <future>
 #include <memory>
 #include <vector>
 
@@ -109,6 +111,9 @@ private:
     void cmdEditText(InfFileDoc *f, const std::wstring &section, int line);
     void cmdNotepad(InfFileDoc *f);
     void cmdInfVerif(InfFileDoc *f);
+    static void CALLBACK verifTimerProc(HWND, UINT, UINT_PTR timer, DWORD);
+    void finishInfVerif();
+    void stopInfVerif();
     void cmdVerifOutput(InfFileDoc *f);
     void cmdDriverVer(InfFileDoc *f);
     void cmdAddDevice(InfFileDoc *f);
@@ -141,4 +146,9 @@ private:
     bool m_sessionLoaded = false;
     bool m_checkingDisk = false;
     bool m_menuHook = false;
+    UINT_PTR m_verifTimer = 0;
+    int m_verifFile = 0;
+    unsigned long long m_verifRevision = 0;
+    std::stop_source m_verifStop;
+    std::future<inf::InfVerifResult> m_verifTask;
 };

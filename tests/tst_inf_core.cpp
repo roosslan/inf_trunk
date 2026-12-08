@@ -1,4 +1,4 @@
-﻿// Тесты ядра: разбор, кодировки, анализ, проверка, правка и генерация INF.
+// Тесты ядра: разбор, кодировки, анализ, проверка, правка и генерация INF.
 // Собственный минимальный каркас: каждый тест — функция, проверки через CHECK.
 
 #include "cabwriter.h"
@@ -771,6 +771,26 @@ TEST(flattenPaths)
     CHECK(contains(r, L"bar.dll = 2\n"));
 }
 
+TEST(documentRemembersUnresolvedDiskConflict)
+{
+    const wstring dir = tempDir(L"disk-conflict");
+    const wstring path = dir + L"\\sample.inf";
+    writeText(path, "[Version]\r\n");
+    InfFileDoc doc(1);
+    wstring error;
+    CHECK_MSG(doc.load(path, error), error);
+    CHECK(!doc.changedOnDisk());
+    CHECK(DeleteFileW(path.c_str()));
+    CHECK(doc.changedOnDisk());
+    CHECK(doc.changedOnDisk(true));
+    doc.acknowledgeDiskChange();
+    CHECK(!doc.changedOnDisk(true));
+    CHECK(doc.changedOnDisk());
+    CHECK_MSG(doc.save(error), error);
+    CHECK(!doc.changedOnDisk());
+    removeTree(dir);
+}
+
 TEST(cabWriter)
 {
     const wstring dir = tempDir(L"cab");
@@ -785,6 +805,12 @@ TEST(cabWriter)
     Bytes a, b;
     CHECK(readBytes(out + L"\\a.txt", a) && a == "first file\r\n");
     CHECK(readBytes(out + L"\\b.bin", b) && b == std::string(100000, 'x'));
+    Bytes original, afterFailure;
+    CHECK(readBytes(cab, original));
+    CHECK(!writeCab(cab, {{dir + L"\\missing.bin", L"missing.bin"}}, &error));
+    CHECK(readBytes(cab, afterFailure) && original == afterFailure);
+    CHECK_MSG(writeCab(cab, {{dir + L"\\a.txt", L"a.txt"}}, &error), error);
+    CHECK(readBytes(cab, a) && a != original);
     removeTree(dir);
 }
 
@@ -841,6 +867,32 @@ TEST(exportFlatten)
     for (const ExportFile &f : keep.files)
         nested = nested || f.nameInCab == L"bin\\amd64\\pkg.sys";
     CHECK(nested && !keep.infChanged);
+    removeTree(dir);
+}
+
+TEST(exportKeepsOriginalInfBytes)
+{
+    const wstring dir = tempDir(L"mixed-inf");
+    const wstring package = dir + L"\\package";
+    CreateDirectoryW(package.c_str(), nullptr);
+    const Bytes original = "\xEF\xBB\xBF[Version]\r\nSignature=\"$WINDOWS NT$\"\nCatalogFile=mixed.cat\r\n";
+    const wstring source = package + L"\\mixed.inf";
+    writeText(source, original);
+    writeText(package + L"\\mixed.cat", "catalog");
+    const wstring out = dir + L"\\out";
+    CreateDirectoryW(out.c_str(), nullptr);
+    for (bool flatten : {false, true}) {
+        const ExportPlan plan = planExport(source, flatten);
+        CHECK(plan.errors.empty() && !plan.infChanged);
+        wstring error;
+        const wstring cab = dir + L"\\mixed.cab";
+        CHECK_MSG(exportToCab(plan, cab, &error), error);
+        CHECK(expandCab(cab, out));
+        Bytes extracted;
+        CHECK(readBytes(out + L"\\mixed.inf", extracted) && extracted == original);
+        DeleteFileW((out + L"\\mixed.inf").c_str());
+        DeleteFileW((out + L"\\mixed.cat").c_str());
+    }
     removeTree(dir);
 }
 

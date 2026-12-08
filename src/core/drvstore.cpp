@@ -312,12 +312,12 @@ ExportPlan planExport(const wstring &infPath, bool flatten)
     ExportPlan plan;
     plan.infName = fileName(infPath);
     const wstring dir = dirOf(infPath);
-    DecodedFile f;
     wstring error;
-    if (!readFile(infPath, f, &error)) {
+    if (!readBytes(infPath, plan.originalInf, &error)) {
         plan.errors.push_back(L"Не удалось прочитать " + infPath + L": " + error);
         return plan;
     }
+    const DecodedFile f = decode(plan.originalInf);
     plan.infText = f.text;
     plan.infFormat = f.format;
 
@@ -433,11 +433,21 @@ bool exportToCab(const ExportPlan &plan, const wstring &cabPath, wstring *error)
         return false;
     }
     wchar_t tmp[MAX_PATH];
-    GetTempPathW(MAX_PATH, tmp);
-    const wstring dir = wstring(tmp) + L"inf_export_" + std::to_wstring(GetCurrentProcessId()) + L"_" + std::to_wstring(GetTickCount64());
-    CreateDirectoryW(dir.c_str(), nullptr);
+    const DWORD length = GetTempPathW(MAX_PATH, tmp);
+    if (!length || length >= MAX_PATH) {
+        if (error)
+            *error = L"Не удалось определить временную папку";
+        return false;
+    }
+    const wstring dir = wstring(tmp) + L"inf_export_" + newGuid();
+    if (!CreateDirectoryW(dir.c_str(), nullptr)) {
+        if (error)
+            *error = lastErrorText(GetLastError());
+        return false;
+    }
     const wstring infTemp = dir + L"\\" + plan.infName;
-    bool ok = writeFile(infTemp, plan.infText, plan.infFormat, error);
+    bool ok = plan.infChanged ? writeFile(infTemp, plan.infText, plan.infFormat, error)
+                              : writeBytes(infTemp, plan.originalInf, error);
     if (ok) {
         std::vector<CabEntry> entries = {{infTemp, plan.infName}};
         for (const ExportFile &f : plan.files)

@@ -145,24 +145,31 @@ bool InfFileDoc::redo()
     return true;
 }
 
-bool InfFileDoc::changedOnDisk() const
+bool InfFileDoc::changedOnDisk(bool ignoreAcknowledged) const
 {
     if (m_path.empty())
         return false;
     FILETIME t{};
-    if (!fileTime(m_path, t))
-        return false;
-    return CompareFileTime(&t, &m_diskTime) != 0;
+    fileTime(m_path, t);
+    return CompareFileTime(&t, ignoreAcknowledged ? &m_acknowledgedDiskTime : &m_diskTime) != 0;
+}
+
+void InfFileDoc::acknowledgeDiskChange()
+{
+    m_acknowledgedDiskTime = {};
+    fileTime(m_path, m_acknowledgedDiskTime);
 }
 
 void InfFileDoc::rememberDiskTime()
 {
     m_diskTime = FILETIME{};
     fileTime(m_path, m_diskTime);
+    m_acknowledgedDiskTime = m_diskTime;
 }
 
 void InfFileDoc::clearVerifResult()
 {
+    ++m_verifRevision;
     m_verifRan = false;
     m_verifValid = false;
     m_verifOutput.clear();

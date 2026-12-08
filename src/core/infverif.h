@@ -4,6 +4,7 @@
 
 #include "infvalidator.h"
 
+#include <stop_token>
 #include <vector>
 
 namespace inf {
@@ -31,7 +32,8 @@ struct InfVerifResult {
 };
 
 // Запустить InfVerif для файла и дождаться завершения
-InfVerifResult runInfVerif(const wstring &tool, const wstring &modeKey, const wstring &file, unsigned long timeoutMs = 60000);
+InfVerifResult runInfVerif(const wstring &tool, const wstring &modeKey, const wstring &file, unsigned long timeoutMs = 60000,
+                            std::stop_token stop = {});
 
 // Разбор вывода: строки вида "ERROR(1233) in путь, line 1: текст"
 std::vector<Diagnostic> parseInfVerifOutput(const wstring &output, bool *valid = nullptr);

@@ -706,7 +706,14 @@ TEST(generatedPassesInfVerif)
         GeneratorParams p = sampleParams(k);
         p.devices = {{L"Contoso Device", k == DriverKind::Kmdf ? L"PCI\\VEN_1234&DEV_5678" : L"USB\\VID_1234&PID_5678", {}}};
         const wstring path = wstring(tmp) + L"mydriver.inf";
-        CHECK(writeFile(path, generateInf(p), FileFormat()));
+        FileFormat format;
+        format.encoding = Encoding::Utf16LE;
+        format.hasBom = true;
+        wstring error;
+        const bool written = writeFile(path, generateInf(p), format, &error);
+        CHECK_MSG(written, driverKindName(k) + L": " + error);
+        if (!written)
+            continue;
         const InfVerifResult r = runInfVerif(tool, L"/w", path);
         CHECK_MSG(r.started && r.valid && countSeverity(r.diagnostics, Severity::Error) == 0,
                   driverKindName(k) + L"\n" + r.output + r.error);
